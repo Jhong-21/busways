@@ -1,0 +1,1517 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>버스ON - 실시간 버스 경로 및 혼잡도 안내</title>
+  <meta name="theme-color" content="#2563EB">
+  <meta name="description" content="실시간 버스 도착 정보, 좌석 혼잡도 및 경로 안내 PWA 웹 앱">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="버스ON">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Noto Sans KR & Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Noto Sans KR"', 'Inter', 'sans-serif'],
+          },
+          colors: {
+            busRed: '#EF4444',    // 광역버스
+            busBlue: '#2563EB',   // 간선버스
+            busGreen: '#10B981',  // 지선버스
+            busYellow: '#F59E0B', // 순환/마을버스
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    @keyframes slideUp {
+      from { transform: translate(-50%, 100%); }
+      to { transform: translate(-50%, 0); }
+    }
+    body {
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    /* 커스텀 스크롤바 숨김 및 부드러운 스크롤 */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    @keyframes pulse-ring {
+      0% { transform: scale(0.8); opacity: 0.8; }
+      100% { transform: scale(2); opacity: 0; }
+    }
+    .bus-live-pulse::before {
+      content: '';
+      position: absolute;
+      inset: -4px;
+      border-radius: 9999px;
+      background-color: #3B82F6;
+      animation: pulse-ring 1.8s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+      z-index: 0;
+    }
+    /* 지도 캔버스 드래그 커서 및 그리드 배경 */
+    .map-viewport {
+      background-color: #EEF2F6;
+      background-image: radial-gradient(#CBD5E1 0.75px, transparent 0.75px);
+      background-size: 20px 20px;
+      touch-action: none;
+      user-select: none;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 antialiased selection:bg-blue-100 selection:text-blue-900">
+
+  <!-- 앱 전체 컨테이너 (모바일 뷰 중심 반응형 프레임) -->
+  <div class="max-w-md mx-auto min-h-screen bg-slate-50 shadow-2xl relative flex flex-col border-x border-slate-200/80 pb-20">
+    
+    <!-- 상단 앱 헤더 -->
+    <header class="bg-white px-4 pt-4 pb-3 border-b border-slate-100 sticky top-0 z-20 flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <div class="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-sm shadow-blue-200">
+          <i data-lucide="bus" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <h1 class="text-lg font-extrabold tracking-tight text-slate-900 leading-none">버스ON</h1>
+          <p class="text-[11px] text-slate-400 font-medium mt-0.5">실시간 도착 · 좌석 혼잡도 안내</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button id="pwa-install-btn" onclick="installPWA()" class="hidden text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 active:scale-95 px-2.5 py-1 rounded-full flex items-center gap-1 shadow-xs transition">
+          <i data-lucide="download" class="w-3 h-3"></i> 앱 설치
+        </button>
+        <span id="last-updated-badge" class="text-[11px] font-medium text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full flex items-center gap-1">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+          실시간 연동중
+        </span>
+        <button onclick="refreshLiveData()" id="refresh-btn" title="실시간 정보 새로고침" class="p-2 rounded-full hover:bg-slate-100 active:scale-95 transition text-slate-600">
+          <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </header>
+
+    <!-- 알림 토스트 메시지 영역 (alert 대체) -->
+    <div id="toast-container" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 pointer-events-none transition-all duration-300 opacity-0 translate-y-[-10px]">
+      <div id="toast-message" class="bg-slate-900/95 text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-lg flex items-center gap-2 backdrop-blur-sm">
+        <i data-lucide="info" class="w-4 h-4 text-blue-400"></i>
+        <span id="toast-text">알림 메시지</span>
+      </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- TAB 1: 경로 검색 메인 화면 -->
+    <!-- ========================================== -->
+    <main id="tab-search" class="flex-1 flex flex-col">
+      
+      <!-- 1. 상단 경로 검색 패널 -->
+      <section class="bg-white px-4 pt-3 pb-4 shadow-sm border-b border-slate-200/70">
+        <div class="relative flex items-center gap-2">
+          <!-- 출발/도착 인디케이터 점선 -->
+          <div class="flex flex-col items-center justify-center py-3 pl-1">
+            <span class="w-2.5 h-2.5 rounded-full bg-blue-600 ring-4 ring-blue-50"></span>
+            <div class="w-0.5 h-7 border-l-2 border-dotted border-slate-300 my-1"></div>
+            <span class="w-2.5 h-2.5 rounded-full bg-rose-500 ring-4 ring-rose-50"></span>
+          </div>
+
+          <!-- 출발지 & 도착지 입력창 -->
+          <div class="flex-1 flex flex-col gap-2">
+            <div class="relative">
+              <input type="text" id="origin-input" value="판교역.낙생육교" placeholder="출발지 또는 정류장 입력"
+                class="w-full bg-slate-100/90 hover:bg-slate-100 focus:bg-white text-sm font-semibold text-slate-800 pl-3.5 pr-16 py-2.5 rounded-xl border border-transparent focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition">
+              <button onclick="setCurrentLocation()" title="현재 위치로 설정"
+                class="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 px-2 py-1 rounded-lg flex items-center gap-1 transition">
+                <i data-lucide="locate-fixed" class="w-3 h-3"></i> 현위치
+              </button>
+            </div>
+
+            <div class="relative">
+              <input type="text" id="dest-input" value="강남역.역삼세무서" placeholder="도착지 또는 정류장 입력"
+                class="w-full bg-slate-100/90 hover:bg-slate-100 focus:bg-white text-sm font-semibold text-slate-800 pl-3.5 pr-9 py-2.5 rounded-xl border border-transparent focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition">
+              <button onclick="clearDest()" title="도착지 지우기"
+                class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1">
+                <i data-lucide="x-circle" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- 출발/도착 스왑 버튼 -->
+          <button onclick="swapLocations()" title="출발지/도착지 바꾸기"
+            class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200/70 active:scale-95 text-slate-600 transition flex-shrink-0">
+            <i data-lucide="arrow-up-down" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <!-- 자주 가는 경로 원클릭 칩 & 검색 실행 버튼 -->
+        <div class="mt-3 flex items-center gap-2">
+          <div class="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            <button onclick="applyPreset('판교역.낙생육교', '강남역.역삼세무서')" class="whitespace-nowrap text-xs font-medium bg-blue-50 text-blue-700 px-2.5 py-1.5 rounded-lg border border-blue-200 transition">
+              판교역 → 강남역
+            </button>
+            <button onclick="applyPreset('집 (분당 정자역)', '회사 (여의도역)')" class="whitespace-nowrap text-xs font-medium bg-slate-100 hover:bg-blue-50 hover:text-blue-600 text-slate-600 px-2.5 py-1.5 rounded-lg border border-slate-200/60 transition flex items-center gap-1">
+              <i data-lucide="home" class="w-3 h-3 text-blue-500"></i> 집(분당) → 회사(여의도)
+            </button>
+            <button onclick="applyPreset('홍대입구역', '서울역.버스환승센터')" class="whitespace-nowrap text-xs font-medium bg-slate-100 hover:bg-blue-50 hover:text-blue-600 text-slate-600 px-2.5 py-1.5 rounded-lg border border-slate-200/60 transition">
+              홍대입구역 → 서울역
+            </button>
+            <button onclick="applyPreset('잠실역.롯데월드몰', '성수역.성수이로')" class="whitespace-nowrap text-xs font-medium bg-slate-100 hover:bg-blue-50 hover:text-blue-600 text-slate-600 px-2.5 py-1.5 rounded-lg border border-slate-200/60 transition">
+              잠실역 → 성수역
+            </button>
+          </div>
+          <button onclick="executeSearch()" class="bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-sm shadow-blue-200 transition flex items-center gap-1 flex-shrink-0">
+            <i data-lucide="search" class="w-3.5 h-3.5"></i> 검색
+          </button>
+        </div>
+      </section>
+
+      <!-- 2. 경로 필터 및 정렬 탭 -->
+      <section class="px-4 pt-3 pb-2 bg-slate-50 sticky top-[61px] z-10">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-bold text-slate-500">검색 결과 <strong id="route-count" class="text-slate-800">4</strong>건</span>
+          <span id="search-summary-label" class="text-[11px] font-medium text-slate-400 truncate max-w-[200px]">판교역 → 강남역</span>
+        </div>
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1" id="filter-tabs">
+          <button data-filter="recommended" onclick="setFilter('recommended')"
+            class="filter-btn active whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-bold bg-slate-900 text-white shadow-sm transition">
+            추천순 (최적)
+          </button>
+          <button data-filter="fastest" onclick="setFilter('fastest')"
+            class="filter-btn whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-semibold bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 transition">
+            최단 시간
+          </button>
+          <button data-filter="relaxed" onclick="setFilter('relaxed')"
+            class="filter-btn whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-semibold bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 transition flex items-center gap-1">
+            <span class="w-2 h-2 rounded-full bg-emerald-500"></span> 여유로운 버스 우선
+          </button>
+          <button data-filter="minTransfer" onclick="setFilter('minTransfer')"
+            class="filter-btn whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-semibold bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 transition">
+            최소 환승
+          </button>
+        </div>
+      </section>
+
+      <!-- 3. 경로 검색 결과 카드 리스트 -->
+      <section id="route-list-container" class="px-4 py-2 space-y-3 flex-1">
+        <!-- JavaScript로 동적 렌더링 -->
+      </section>
+    </main>
+
+    <!-- ========================================== -->
+    <!-- TAB 2: 실시간 노선 지도 (MAP) 화면 -->
+    <!-- ========================================== -->
+    <main id="tab-map" class="hidden flex-1 flex-col relative">
+      <!-- 상단 노선 선택 칩 바 -->
+      <div class="bg-white/95 backdrop-blur-md px-3 py-2.5 border-b border-slate-200/80 z-10">
+        <div class="flex items-center justify-between mb-1.5 px-1">
+          <span class="text-[11px] font-bold text-slate-500 flex items-center gap-1">
+            <span class="w-2 h-2 rounded-full bg-blue-600 animate-ping"></span> 실시간 버스 이동 경로 맵
+          </span>
+          <span id="map-live-speed-badge" class="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
+            GPS 3초 단위 실시간 갱신
+          </span>
+        </div>
+        <div id="map-route-selector" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <!-- JS로 노선 선택 버튼 렌더링 -->
+        </div>
+      </div>
+
+      <!-- 인터랙티브 벡터 도시 지도 영역 -->
+      <div id="main-map-viewport" class="map-viewport relative flex-1 min-h-[460px] overflow-hidden cursor-grab active:cursor-grabbing">
+        <svg id="main-map-svg" viewBox="0 0 420 520" class="w-full h-full block">
+          <g id="main-map-camera">
+            <!-- 배경 도시 블록 & 공원/하천 지형 -->
+            <rect x="-200" y="-200" width="820" height="920" fill="#F1F5F9" />
+            <!-- 녹지/공원 영역 (분당 중앙공원, 양재시민의숲 등) -->
+            <path d="M 40,360 Q 90,340 120,380 T 110,450 Q 60,460 40,410 Z" fill="#DCFCE7" opacity="0.8" />
+            <path d="M 240,180 Q 290,170 310,210 T 270,250 Q 230,240 240,180 Z" fill="#DCFCE7" opacity="0.7" />
+            <path d="M 290,350 Q 350,340 370,390 T 320,440 Z" fill="#DCFCE7" opacity="0.75" />
+
+            <!-- 한강 / 탄천 수계 지형 -->
+            <path d="M -100,95 Q 110,65 240,105 T 520,85 L 520,122 Q 240,142 110,102 T -100,132 Z" fill="#BAE6FD" />
+            <text x="165" y="103" font-size="10" font-weight="700" fill="#0284C7" opacity="0.85">한 강 (Han River)</text>
+            <path d="M 155,115 Q 165,260 145,480" fill="none" stroke="#BAE6FD" stroke-width="10" stroke-linecap="round" />
+            <text x="132" y="310" font-size="9" font-weight="600" fill="#0284C7" transform="rotate(-85 132,310)">탄천</text>
+
+            <!-- 주요 간선도로망 (경부고속도로, 테헤란로, 분당내곡로 등) -->
+            <g stroke="#FFFFFF" stroke-linecap="round" fill="none">
+              <path d="M 210,-50 L 210,560" stroke-width="12" />
+              <path d="M -50,165 L 480,165" stroke-width="10" />
+              <path d="M -50,280 L 480,280" stroke-width="8" />
+              <path d="M -50,415 L 480,415" stroke-width="9" />
+              <path d="M 95,-50 L 125,560" stroke-width="7" />
+              <path d="M 315,-50 L 295,560" stroke-width="7" />
+            </g>
+            <!-- 고속도로 중앙선 표시 -->
+            <path d="M 210,-50 L 210,560" stroke="#FDE68A" stroke-width="2" stroke-dasharray="6,4" fill="none" />
+            <text x="220" y="245" font-size="9" font-weight="700" fill="#94A3B8">경부고속도로</text>
+            <text x="285" y="158" font-size="9" font-weight="700" fill="#94A3B8">테헤란로 · 강남대로</text>
+            <text x="45" y="408" font-size="9" font-weight="700" fill="#94A3B8">분당-수서간 도로</text>
+
+            <!-- 선택된 버스 노선 경로 폴리라인 (동적 렌더링) -->
+            <g id="main-map-route-layer"></g>
+
+            <!-- 정류장 핀 레이어 (동적 렌더링) -->
+            <g id="main-map-stops-layer"></g>
+
+            <!-- 내 위치 마커 -->
+            <g id="main-map-my-location" transform="translate(148, 392)">
+              <circle r="14" fill="#3B82F6" opacity="0.18">
+                <animate attributeName="r" values="8;18;8" dur="2.2s" repeatCount="indefinite" />
+              </circle>
+              <circle r="5.5" fill="#2563EB" stroke="#FFFFFF" stroke-width="2" />
+            </g>
+
+            <!-- 실시간 이동 버스 마커 레이어 (동적 렌더링) -->
+            <g id="main-map-buses-layer"></g>
+          </g>
+        </svg>
+
+        <!-- 우측 상단 지도 컨트롤 (줌 인/아웃, 내 위치, 버스 따라가기) -->
+        <div class="absolute right-3 top-3 flex flex-col gap-2 z-10">
+          <div class="bg-white/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 overflow-hidden flex flex-col">
+            <button onclick="zoomMap('main', 0.2)" title="확대" class="p-2.5 hover:bg-slate-100 active:bg-slate-200 text-slate-700 border-b border-slate-100 transition">
+              <i data-lucide="plus" class="w-4 h-4"></i>
+            </button>
+            <button onclick="zoomMap('main', -0.2)" title="축소" class="p-2.5 hover:bg-slate-100 active:bg-slate-200 text-slate-700 transition">
+              <i data-lucide="minus" class="w-4 h-4"></i>
+            </button>
+          </div>
+
+          <button onclick="centerOnMyLocation('main')" title="내 위치로 이동" class="p-2.5 bg-white/95 backdrop-blur-md rounded-xl shadow-md border border-slate-200/80 hover:bg-blue-50 text-blue-600 transition">
+            <i data-lucide="locate-fixed" class="w-4 h-4"></i>
+          </button>
+
+          <button id="follow-bus-btn" onclick="toggleFollowBus()" title="버스 위치 자동 추적" class="p-2.5 bg-blue-600 text-white rounded-xl shadow-md border border-blue-500 transition flex items-center justify-center">
+            <i data-lucide="navigation" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <!-- 좌측 상단 범례(Legend) -->
+        <div class="absolute left-3 top-3 bg-white/90 backdrop-blur-md px-2.5 py-1.5 rounded-xl border border-slate-200/80 shadow-xs text-[10px] font-semibold text-slate-600 flex items-center gap-2.5">
+          <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>여유</span>
+          <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-500"></span>보통</span>
+          <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>혼잡</span>
+        </div>
+
+        <!-- 하단 플로팅 실시간 버스/정류장 정보 카드 -->
+        <div id="map-floating-card" class="absolute bottom-3 left-3 right-3 bg-white/95 backdrop-blur-md rounded-2xl p-3.5 shadow-xl border border-slate-200/90 z-10 transition-all">
+          <!-- JS로 선택된 버스 또는 정류장 정보 렌더링 -->
+        </div>
+      </div>
+    </main>
+
+    <!-- ========================================== -->
+    <!-- TAB 3: 주변 정류장 화면 -->
+    <!-- ========================================== -->
+    <main id="tab-nearby" class="hidden flex-1 flex-col px-4 py-4 space-y-4">
+      <div class="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl p-4 text-white shadow-md">
+        <div class="flex items-center justify-between">
+          <div>
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-blue-100 bg-white/15 px-2 py-0.5 rounded-md">현재 위치 기준</span>
+            <h2 class="text-base font-bold mt-1.5 flex items-center gap-1.5">
+              <i data-lucide="map-pin" class="w-4 h-4 text-blue-200"></i> 분당구 돌마로 · 정자역 인근
+            </h2>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button onclick="switchMainTab('map')" class="px-2.5 py-1.5 bg-white/20 hover:bg-white/30 rounded-xl text-xs font-bold flex items-center gap-1 transition">
+              <i data-lucide="map" class="w-3.5 h-3.5"></i> 지도
+            </button>
+            <button onclick="refreshLiveData()" class="p-2 bg-white/15 hover:bg-white/25 rounded-xl transition">
+              <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+        <p class="text-xs text-blue-100 mt-1">반경 300m 이내 주요 정류장의 실시간 도착 정보입니다.</p>
+      </div>
+
+      <div id="nearby-stops-container" class="space-y-3">
+        <!-- JavaScript로 동적 렌더링 -->
+      </div>
+    </main>
+
+    <!-- ========================================== -->
+    <!-- TAB 4: 즐겨찾기 화면 -->
+    <!-- ========================================== -->
+    <main id="tab-favorites" class="hidden flex-1 flex-col px-4 py-4 space-y-4">
+      <div class="flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-extrabold text-slate-900">즐겨찾는 경로 · 버스</h2>
+          <p class="text-xs text-slate-500">출퇴근길 자주 이용하는 노선을 빠르게 확인하세요.</p>
+        </div>
+        <span class="text-xs font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full">총 3개</span>
+      </div>
+
+      <div id="favorites-container" class="space-y-3">
+        <!-- JavaScript로 동적 렌더링 -->
+      </div>
+    </main>
+
+    <!-- ========================================== -->
+    <!-- 4. 경로 상세 및 실시간 버스 노선도 모달/드로어 -->
+    <!-- ========================================== -->
+    <div id="route-detail-modal" class="fixed inset-0 z-50 hidden">
+      <!-- 어두운 배경 오버레이 -->
+      <div onclick="closeRouteDetail()" class="absolute inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity"></div>
+      
+      <!-- 바텀 시트 컨테이너 -->
+      <div class="absolute bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md bg-white rounded-t-3xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden animate-[slideUp_0.25s_ease-out]">
+        
+        <!-- 드래그 핸들 & 상단 헤더 -->
+        <div class="pt-2.5 pb-3 px-5 border-b border-slate-100 bg-white sticky top-0 z-10">
+          <div class="w-10 h-1.5 bg-slate-200 rounded-full mx-auto mb-3"></div>
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-2">
+                <span id="modal-bus-badge" class="text-xs font-extrabold px-2.5 py-0.5 rounded-md text-white bg-busRed">9401</span>
+                <span id="modal-route-tag" class="text-[11px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">최적 추천</span>
+              </div>
+              <h3 id="modal-route-title" class="text-lg font-extrabold text-slate-900 mt-1">소요시간 26분 · 2,800원</h3>
+              <p id="modal-route-subtitle" class="text-xs text-slate-500 mt-0.5">환승 없음 · 도보 4분 · 정류장 7개 이동</p>
+            </div>
+            <button onclick="closeRouteDetail()" class="p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 transition">
+              <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+          </div>
+
+          <!-- 지도 뷰 / 노선 리스트 뷰 전환 스위처 -->
+          <div class="mt-3 grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
+            <button id="modal-tab-map-btn" onclick="switchModalView('map')" class="py-1.5 px-3 rounded-lg text-xs font-extrabold bg-white text-blue-600 shadow-2xs flex items-center justify-center gap-1.5 transition">
+              <i data-lucide="map" class="w-3.5 h-3.5"></i> 실시간 노선 지도
+            </button>
+            <button id="modal-tab-list-btn" onclick="switchModalView('list')" class="py-1.5 px-3 rounded-lg text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5 transition">
+              <i data-lucide="list" class="w-3.5 h-3.5"></i> 정류장 목록
+            </button>
+          </div>
+        </div>
+
+        <!-- 모달 뷰 1: 실시간 노선 지도 영역 -->
+        <div id="modal-map-view" class="relative h-[340px] bg-slate-100 overflow-hidden">
+          <div id="modal-map-viewport" class="map-viewport w-full h-full relative cursor-grab active:cursor-grabbing">
+            <svg id="modal-map-svg" viewBox="0 0 420 340" class="w-full h-full block">
+              <g id="modal-map-camera">
+                <rect x="-200" y="-200" width="820" height="740" fill="#F1F5F9" />
+                <path d="M -100,75 Q 110,45 240,85 T 520,65 L 520,98 Q 240,118 110,78 T -100,108 Z" fill="#BAE6FD" />
+                <path d="M 210,-50 L 210,450" stroke="#FFFFFF" stroke-width="11" fill="none" />
+                <path d="M 210,-50 L 210,450" stroke="#FDE68A" stroke-width="2" stroke-dasharray="6,4" fill="none" />
+                <path d="M -50,150 L 480,150" stroke="#FFFFFF" stroke-width="8" fill="none" />
+                <path d="M -50,265 L 480,265" stroke="#FFFFFF" stroke-width="8" fill="none" />
+
+                <!-- 모달 노선 폴리라인 & 정류장 & 실시간 버스 -->
+                <g id="modal-map-route-layer"></g>
+                <g id="modal-map-stops-layer"></g>
+                <g id="modal-map-buses-layer"></g>
+              </g>
+            </svg>
+
+            <!-- 모달 지도 줌 컨트롤 -->
+            <div class="absolute right-3 top-3 bg-white/95 rounded-xl shadow-md border border-slate-200 overflow-hidden flex flex-col">
+              <button onclick="zoomMap('modal', 0.25)" class="p-2 hover:bg-slate-100 text-slate-700 border-b border-slate-100">
+                <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+              </button>
+              <button onclick="zoomMap('modal', -0.25)" class="p-2 hover:bg-slate-100 text-slate-700">
+                <i data-lucide="minus" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+
+            <!-- 모달 지도 하단 실시간 위치 상태 바 -->
+            <div id="modal-map-status-pill" class="absolute bottom-3 left-3 right-3 bg-white/95 backdrop-blur-md px-3.5 py-2.5 rounded-xl shadow-md border border-slate-200 flex items-center justify-between">
+              <!-- JS로 실시간 이동 구간 표시 -->
+            </div>
+          </div>
+        </div>
+
+        <!-- 모달 뷰 2: 세로형 실시간 노선도 (Timeline) 스크롤 영역 -->
+        <div id="modal-list-view" class="hidden p-5 overflow-y-auto flex-1 bg-white">
+          <div class="flex items-center justify-between mb-4">
+            <h4 class="text-xs font-extrabold text-slate-700 flex items-center gap-1.5">
+              <i data-lucide="route" class="w-4 h-4 text-blue-600"></i> 실시간 버스 위치 및 경유 정류장
+            </h4>
+            <span id="modal-live-arrival" class="text-xs font-bold text-blue-600">3분 후 승차장 도착</span>
+          </div>
+
+          <!-- 타임라인 리스트 -->
+          <div id="modal-timeline-list" class="relative pl-4 space-y-0">
+            <!-- JavaScript로 동적 렌더링 -->
+          </div>
+        </div>
+
+        <!-- 하차 알림 토글 배너 -->
+        <div class="px-4 py-2.5 bg-slate-50 border-t border-slate-100">
+          <div class="bg-white border border-slate-200/80 rounded-2xl p-2.5 flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+              <div id="alarm-icon-box" class="w-8 h-8 rounded-xl bg-slate-200 text-slate-600 flex items-center justify-center transition-colors">
+                <i data-lucide="bell" class="w-4 h-4"></i>
+              </div>
+              <div>
+                <p class="text-xs font-bold text-slate-800">목적지 1정거장 전 하차 알림</p>
+                <p id="alarm-status-text" class="text-[11px] text-slate-500">알림을 켜면 도착 직전 진동/배너로 알려드려요</p>
+              </div>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer">
+              <input type="checkbox" id="dropoff-alarm-toggle" onchange="toggleDropoffAlarm(this.checked)" class="sr-only peer">
+              <div class="w-10 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+            </label>
+          </div>
+        </div>
+
+        <!-- 모달 하단 액션 버튼 -->
+        <div class="p-4 pt-2 border-t border-slate-100 bg-slate-50 flex items-center gap-2">
+          <button onclick="toggleFavoriteCurrentRoute()" id="modal-fav-btn" class="p-3 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-amber-500 hover:border-amber-300 transition flex items-center justify-center">
+            <i data-lucide="star" class="w-5 h-5"></i>
+          </button>
+          <button onclick="startNavigationMode()" class="flex-1 bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold text-sm py-3 rounded-xl shadow-md shadow-blue-200 transition flex items-center justify-center gap-2">
+            <i data-lucide="navigation" class="w-4 h-4"></i> 이 경로로 안내 시작
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- 5. 하단 내비게이션 탭 바 -->
+    <!-- ========================================== -->
+    <nav class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md bg-white/95 backdrop-blur-md border-t border-slate-200 px-4 py-2 flex items-center justify-around z-30">
+      <button onclick="switchMainTab('search')" id="nav-search" class="nav-btn flex flex-col items-center gap-1 py-1 px-3 text-blue-600 font-bold transition">
+        <i data-lucide="search" class="w-5 h-5"></i>
+        <span class="text-[11px]">경로 검색</span>
+      </button>
+      <button onclick="switchMainTab('map')" id="nav-map" class="nav-btn flex flex-col items-center gap-1 py-1 px-3 text-slate-400 hover:text-slate-600 font-medium transition">
+        <i data-lucide="map" class="w-5 h-5"></i>
+        <span class="text-[11px]">실시간 지도</span>
+      </button>
+      <button onclick="switchMainTab('nearby')" id="nav-nearby" class="nav-btn flex flex-col items-center gap-1 py-1 px-3 text-slate-400 hover:text-slate-600 font-medium transition">
+        <i data-lucide="map-pin" class="w-5 h-5"></i>
+        <span class="text-[11px]">주변 정류장</span>
+      </button>
+      <button onclick="switchMainTab('favorites')" id="nav-favorites" class="nav-btn flex flex-col items-center gap-1 py-1 px-3 text-slate-400 hover:text-slate-600 font-medium transition">
+        <i data-lucide="star" class="w-5 h-5"></i>
+        <span class="text-[11px]">즐겨찾기</span>
+      </button>
+    </nav>
+
+  </div>
+
+  <script>
+    // ==========================================
+    // 1. 현실적인 한국 버스 경로 및 지도 좌표 데이터
+    // ==========================================
+    let currentFilter = 'recommended';
+    let selectedRouteId = null;
+    let activeMapRouteId = 'route-1';
+    let favoriteRouteIds = ['route-1', 'route-3'];
+    let followBusEnabled = true;
+
+    // 지도 카메라 상태 (메인 지도 & 모달 지도)
+    const mapCameras = {
+      main: { x: 0, y: 0, scale: 1 },
+      modal: { x: 0, y: -30, scale: 1 }
+    };
+
+    // 경로 데이터 배열 (각 정류장에 지도 좌표 x, y 및 실시간 버스 진행률 progress 포함)
+    let routesData = [
+      {
+        id: 'route-1',
+        tag: '추천 최적',
+        recommendedScore: 1,
+        totalMinutes: 26,
+        fare: '2,800원',
+        transfers: 0,
+        walkMinutes: 4,
+        strokeColor: '#EF4444',
+        busProgress: 0.22, // 0.0 ~ 1.0 사이 노선 위 실시간 위치 비율
+        busSpeed: 0.0028,
+        buses: [
+          {
+            number: '9401',
+            type: '광역',
+            colorClass: 'bg-busRed',
+            arrivalMinutes: 3,
+            stopsAway: 2,
+            congestion: 'relaxed',
+            congestionLabel: '여유 · 빈자리 24석',
+            seatsLeft: 24,
+            plateNumber: '경기70아 4812'
+          }
+        ],
+        stops: [
+          { name: '미금역.청솔마을', status: 'passed', congestion: 'relaxed', x: 115, y: 455 },
+          { name: '정자역.분당경찰서', status: 'bus_here', congestion: 'relaxed', busNote: '9401번 현재 위치 · 빈자리 24석', x: 135, y: 405 },
+          { name: '수내역.롯데백화점', status: 'upcoming', congestion: 'relaxed', x: 155, y: 355 },
+          { name: '판교역.낙생육교 (승차)', status: 'boarding', congestion: 'relaxed', x: 185, y: 295 },
+          { name: '판교IC (경부고속도로)', status: 'transit', congestion: 'normal', x: 210, y: 245 },
+          { name: '양재역.서초문화예술회관', status: 'transit', congestion: 'normal', x: 215, y: 195 },
+          { name: '뱅뱅사거리', status: 'transit', congestion: 'normal', x: 235, y: 165 },
+          { name: '강남역.역삼세무서 (하차)', status: 'alighting', congestion: 'normal', x: 265, y: 145 }
+        ]
+      },
+      {
+        id: 'route-2',
+        tag: '최단 시간',
+        recommendedScore: 2,
+        totalMinutes: 23,
+        fare: '2,800원',
+        transfers: 0,
+        walkMinutes: 3,
+        strokeColor: '#DC2626',
+        busProgress: 0.35,
+        busSpeed: 0.0034,
+        buses: [
+          {
+            number: '9004',
+            type: '광역',
+            colorClass: 'bg-busRed',
+            arrivalMinutes: 1,
+            stopsAway: 1,
+            congestion: 'crowded',
+            congestionLabel: '혼잡 · 만석 주의 (빈자리 2석)',
+            seatsLeft: 2,
+            plateNumber: '경기70바 1190'
+          }
+        ],
+        stops: [
+          { name: '서현역.AK프라자', status: 'passed', congestion: 'normal', x: 175, y: 345 },
+          { name: '이매촌한신.서현역', status: 'bus_here', congestion: 'crowded', busNote: '9004번 곧 도착 · 빈자리 2석', x: 180, y: 320 },
+          { name: '판교역.낙생육교 (승차)', status: 'boarding', congestion: 'crowded', x: 185, y: 295 },
+          { name: '신논현역.강남역', status: 'transit', congestion: 'crowded', x: 255, y: 130 },
+          { name: '강남역.역삼세무서 (하차)', status: 'alighting', congestion: 'normal', x: 265, y: 145 }
+        ]
+      },
+      {
+        id: 'route-3',
+        tag: '착석 보장 · 여유',
+        recommendedScore: 3,
+        totalMinutes: 31,
+        fare: '2,800원',
+        transfers: 0,
+        walkMinutes: 5,
+        strokeColor: '#2563EB',
+        busProgress: 0.12,
+        busSpeed: 0.0025,
+        buses: [
+          {
+            number: 'M4102',
+            type: '광역급행',
+            colorClass: 'bg-busBlue',
+            arrivalMinutes: 6,
+            stopsAway: 4,
+            congestion: 'relaxed',
+            congestionLabel: '매우 여유 · 빈자리 35석',
+            seatsLeft: 35,
+            plateNumber: '경기77바 9021'
+          }
+        ],
+        stops: [
+          { name: '오리역 (차고지 출발)', status: 'bus_here', congestion: 'relaxed', busNote: 'M4102번 출발 · 빈자리 35석', x: 95, y: 475 },
+          { name: '미금역.2001아울렛', status: 'upcoming', congestion: 'relaxed', x: 115, y: 440 },
+          { name: '정자역.kt본사', status: 'upcoming', congestion: 'relaxed', x: 140, y: 395 },
+          { name: '판교역.낙생육교 (승차)', status: 'boarding', congestion: 'relaxed', x: 185, y: 295 },
+          { name: '한남IC (경부고속도로)', status: 'transit', congestion: 'relaxed', x: 210, y: 175 },
+          { name: '강남역.역삼세무서 (하차)', status: 'alighting', congestion: 'normal', x: 265, y: 145 }
+        ]
+      },
+      {
+        id: 'route-4',
+        tag: '간선+지선 환승',
+        recommendedScore: 4,
+        totalMinutes: 36,
+        fare: '1,550원',
+        transfers: 1,
+        walkMinutes: 6,
+        strokeColor: '#10B981',
+        busProgress: 0.28,
+        busSpeed: 0.0022,
+        buses: [
+          {
+            number: '340',
+            type: '간선',
+            colorClass: 'bg-busBlue',
+            arrivalMinutes: 4,
+            stopsAway: 3,
+            congestion: 'normal',
+            congestionLabel: '보통 · 입석 가능',
+            seatsLeft: 11,
+            plateNumber: '서울74사 3321'
+          },
+          {
+            number: '4319',
+            type: '지선',
+            colorClass: 'bg-busGreen',
+            arrivalMinutes: 9,
+            stopsAway: 5,
+            congestion: 'relaxed',
+            congestionLabel: '여유 · 승차 쾌적',
+            seatsLeft: 19,
+            plateNumber: '서울70사 8842'
+          }
+        ],
+        stops: [
+          { name: '야탑역.종합버스터미널', status: 'bus_here', congestion: 'normal', busNote: '340번 운행중 · 혼잡도 보통', x: 265, y: 335 },
+          { name: '판교역.낙생육교 (승차)', status: 'boarding', congestion: 'normal', x: 185, y: 295 },
+          { name: '양재꽃시장 (4319번 환승)', status: 'transit', congestion: 'relaxed', x: 225, y: 215 },
+          { name: '강남역.역삼세무서 (하차)', status: 'alighting', congestion: 'normal', x: 265, y: 145 }
+        ]
+      }
+    ];
+
+    // 주변 정류장 데이터
+    const nearbyStopsData = [
+      {
+        stopName: '정자역.분당경찰서 (07-142)',
+        distance: '도보 2분 (130m)',
+        direction: '판교역 · 강남역 방면',
+        arrivals: [
+          { number: '9401', color: 'bg-busRed', time: '곧 도착', stops: '1정거장 전', congestion: 'relaxed', seatText: '빈자리 24석' },
+          { number: 'M4102', color: 'bg-busBlue', time: '4분 후', stops: '2정거장 전', congestion: 'relaxed', seatText: '빈자리 35석' },
+          { number: '330', color: 'bg-busGreen', time: '7분 후', stops: '4정거장 전', congestion: 'normal', seatText: '보통' }
+        ]
+      },
+      {
+        stopName: '분당구청.수내역 (07-219)',
+        distance: '도보 4분 (280m)',
+        direction: '잠실역 · 서울역 방면',
+        arrivals: [
+          { number: '9003', color: 'bg-busRed', time: '2분 후', stops: '1정거장 전', congestion: 'crowded', seatText: '빈자리 1석' },
+          { number: '1005-1', color: 'bg-busRed', time: '9분 후', stops: '5정거장 전', congestion: 'relaxed', seatText: '빈자리 28석' }
+        ]
+      }
+    ];
+
+    // ==========================================
+    // 2. 유틸리티 및 UI 헬퍼 함수
+    // ==========================================
+    function showToast(message) {
+      const container = document.getElementById('toast-container');
+      const textEl = document.getElementById('toast-text');
+      textEl.textContent = message;
+      container.classList.remove('opacity-0', 'translate-y-[-10px]');
+      container.classList.add('opacity-100', 'translate-y-0');
+
+      clearTimeout(window.toastTimer);
+      window.toastTimer = setTimeout(() => {
+        container.classList.remove('opacity-100', 'translate-y-0');
+        container.classList.add('opacity-0', 'translate-y-[-10px]');
+      }, 2500);
+    }
+
+    function getCongestionBadgeHTML(congestion, label) {
+      if (congestion === 'relaxed') {
+        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+          <span class="w-2 h-2 rounded-full bg-emerald-500"></span>${label}
+        </span>`;
+      } else if (congestion === 'normal') {
+        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200/80">
+          <span class="w-2 h-2 rounded-full bg-amber-500"></span>${label}
+        </span>`;
+      } else {
+        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200/80">
+          <span class="w-2 h-2 rounded-full bg-rose-500"></span>${label}
+        </span>`;
+      }
+    }
+
+    // ==========================================
+    // 3. 경로 검색 및 필터링 로직
+    // ==========================================
+    function setFilter(filterType) {
+      currentFilter = filterType;
+      
+      // 필터 버튼 스타일 업데이트
+      document.querySelectorAll('.filter-btn').forEach(btn => {
+        if (btn.dataset.filter === filterType) {
+          btn.className = 'filter-btn active whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-bold bg-slate-900 text-white shadow-sm transition';
+        } else {
+          btn.className = 'filter-btn whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-semibold bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 transition flex items-center gap-1';
+        }
+      });
+
+      renderRoutes();
+    }
+
+    function getSortedRoutes() {
+      const copy = [...routesData];
+      if (currentFilter === 'fastest') {
+        return copy.sort((a, b) => a.totalMinutes - b.totalMinutes);
+      } else if (currentFilter === 'relaxed') {
+        const rank = { relaxed: 1, normal: 2, crowded: 3 };
+        return copy.sort((a, b) => {
+          const rA = rank[a.buses[0].congestion];
+          const rB = rank[b.buses[0].congestion];
+          if (rA !== rB) return rA - rB;
+          return b.buses[0].seatsLeft - a.buses[0].seatsLeft;
+        });
+      } else if (currentFilter === 'minTransfer') {
+        return copy.sort((a, b) => a.transfers - b.transfers || a.totalMinutes - b.totalMinutes);
+      }
+      return copy.sort((a, b) => a.recommendedScore - b.recommendedScore);
+    }
+
+    function renderRoutes() {
+      const container = document.getElementById('route-list-container');
+      const sorted = getSortedRoutes();
+      document.getElementById('route-count').textContent = sorted.length;
+
+      container.innerHTML = sorted.map(route => {
+        const mainBus = route.buses[0];
+        const arrivalText = mainBus.arrivalMinutes <= 1 
+          ? `<span class="text-rose-600 font-extrabold animate-pulse">곧 도착</span>` 
+          : `<span class="text-blue-600 font-extrabold">${mainBus.arrivalMinutes}분 후 도착</span>`;
+
+        // 버스 번호 배지들 생성 (환승 포함)
+        const busBadgesHTML = route.buses.map((b, idx) => `
+          <div class="flex items-center gap-1">
+            <span class="${b.colorClass} text-white text-xs font-extrabold px-2 py-0.5 rounded-md shadow-2xs tracking-tight">
+              ${b.number}
+            </span>
+            ${idx < route.buses.length - 1 ? '<i data-lucide="chevron-right" class="w-3.5 h-3.5 text-slate-400"></i>' : ''}
+          </div>
+        `).join('');
+
+        return `
+          <article onclick="openRouteDetail('${route.id}', 'list')" 
+            class="bg-white rounded-2xl p-4 border border-slate-200/90 hover:border-blue-400 shadow-2xs hover:shadow-md transition cursor-pointer active:scale-[0.99]">
+            
+            <!-- 카드 상단: 태그 & 총 소요시간 -->
+            <div class="flex items-center justify-between mb-2">
+              <div class="flex items-center gap-2">
+                <span class="text-[11px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">${route.tag}</span>
+                <span class="text-xs font-medium text-slate-400">도보 ${route.walkMinutes}분 · ${route.transfers === 0 ? '환승없음' : `환승 ${route.transfers}회`}</span>
+              </div>
+              <span class="text-xs font-semibold text-slate-500">${route.fare}</span>
+            </div>
+
+            <!-- 소요 시간 강조 & 버스 번호 -->
+            <div class="flex items-baseline justify-between mb-3">
+              <div class="flex items-baseline gap-1">
+                <span class="text-2xl font-extrabold text-slate-900 tracking-tight">${route.totalMinutes}</span>
+                <span class="text-sm font-bold text-slate-700">분</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                ${busBadgesHTML}
+              </div>
+            </div>
+
+            <!-- 실시간 도착 정보 & 혼잡도 박스 -->
+            <div class="bg-slate-50 rounded-xl p-2.5 border border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 text-xs">
+                <i data-lucide="clock" class="w-3.5 h-3.5 text-blue-500"></i>
+                ${arrivalText}
+                <span class="text-slate-400 font-medium">(${mainBus.stopsAway}정거장 전)</span>
+              </div>
+              <div>
+                ${getCongestionBadgeHTML(mainBus.congestion, mainBus.congestionLabel)}
+              </div>
+            </div>
+
+            <!-- 지도에서 위치 보기 바로가기 버튼 -->
+            <div class="mt-2.5 pt-2.5 border-t border-slate-100 flex items-center justify-between">
+              <span class="text-[11px] text-slate-400 font-medium truncate max-w-[200px]">
+                ${route.stops[0].name} → ${route.stops[route.stops.length - 1].name.replace(' (하차)', '')}
+              </span>
+              <button type="button" onclick="event.stopPropagation(); openRouteOnMainMap('${route.id}')"
+                class="text-xs font-bold text-blue-600 hover:text-blue-700 bg-blue-50/80 hover:bg-blue-100 px-2.5 py-1 rounded-lg flex items-center gap-1 transition">
+                <i data-lucide="map-pin" class="w-3.5 h-3.5"></i> 지도에서 위치 보기
+              </button>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      lucide.createIcons();
+    }
+
+    // ==========================================
+    // 4. 상단 검색 인터랙션 함수
+    // ==========================================
+    function swapLocations() {
+      const originInput = document.getElementById('origin-input');
+      const destInput = document.getElementById('dest-input');
+      const temp = originInput.value;
+      originInput.value = destInput.value;
+      destInput.value = temp;
+      executeSearch();
+      showToast('출발지와 도착지를 변경했습니다.');
+    }
+
+    function setCurrentLocation() {
+      document.getElementById('origin-input').value = '현위치 (분당구 돌마로·정자역)';
+      executeSearch();
+      showToast('현재 GPS 위치(분당구 돌마로)로 출발지가 설정되었습니다.');
+    }
+
+    function clearDest() {
+      const destInput = document.getElementById('dest-input');
+      destInput.value = '';
+      destInput.focus();
+    }
+
+    function applyPreset(origin, dest) {
+      document.getElementById('origin-input').value = origin;
+      document.getElementById('dest-input').value = dest;
+      executeSearch();
+    }
+
+    function executeSearch() {
+      const origin = document.getElementById('origin-input').value.trim();
+      const dest = document.getElementById('dest-input').value.trim();
+      if (!origin || !dest) {
+        showToast('출발지와 도착지를 모두 입력해 주세요.');
+        return;
+      }
+
+      // 검색 시 정류장 이름에 맞춰 첫 번째 경로의 승/하차 정류장명도 동적 반영
+      routesData.forEach(route => {
+        route.stops.forEach(stop => {
+          if (stop.status === 'boarding') stop.name = `${origin} (승차)`;
+          if (stop.status === 'alighting') stop.name = `${dest} (하차)`;
+        });
+      });
+
+      renderRoutes();
+      showToast(`${origin.split('.')[0]} → ${dest.split('.')[0]} 최적 경로를 조회했습니다.`);
+    }
+
+    function refreshLiveData() {
+      const btn = document.getElementById('refresh-btn');
+      btn.classList.add('animate-spin', 'text-blue-600');
+      
+      // 실시간 도착 시간 및 빈자리 수 미세 업데이트 시뮬레이션
+      routesData.forEach(route => {
+        const bus = route.buses[0];
+        if (bus.arrivalMinutes > 1) {
+          bus.arrivalMinutes -= 1;
+          if (bus.stopsAway > 1) bus.stopsAway -= 1;
+        } else {
+          bus.arrivalMinutes = Math.floor(Math.random() * 5) + 4;
+          bus.stopsAway = Math.floor(bus.arrivalMinutes / 1.5) + 1;
+        }
+      });
+
+      setTimeout(() => {
+        btn.classList.remove('animate-spin', 'text-blue-600');
+        renderRoutes();
+        renderNearbyStops();
+        renderMapRouteSelector();
+        if (selectedRouteId) openRouteDetail(selectedRouteId);
+        showToast('실시간 버스 위치 및 혼잡도를 업데이트했습니다.');
+      }, 450);
+    }
+
+    // ==========================================
+    // 5. 실시간 노선 지도 (SVG 벡터 맵 & 애니메이션)
+    // ==========================================
+    function openRouteOnMainMap(routeId) {
+      activeMapRouteId = routeId;
+      followBusEnabled = true;
+      updateFollowBusButton();
+      switchMainTab('map');
+    }
+
+    function renderMapRouteSelector() {
+      const container = document.getElementById('map-route-selector');
+      if (!container) return;
+
+      container.innerHTML = routesData.map(route => {
+        const bus = route.buses[0];
+        const isActive = route.id === activeMapRouteId;
+        return `
+          <button onclick="selectMapRoute('${route.id}')"
+            class="whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition ${
+              isActive 
+                ? 'bg-slate-900 text-white border-slate-900 shadow-xs' 
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }">
+            <span class="w-2 h-2 rounded-full" style="background-color: ${route.strokeColor}"></span>
+            <span>${bus.number}번</span>
+            <span class="text-[10px] font-medium ${isActive ? 'text-blue-300' : 'text-blue-600'}">${bus.arrivalMinutes}분</span>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function selectMapRoute(routeId) {
+      activeMapRouteId = routeId;
+      renderMapRouteSelector();
+      drawRouteOnMap('main', routeId);
+      updateMapFloatingCard(routeId);
+    }
+
+    // 경로 폴리라인 위의 특정 진행률(0~1)에 해당하는 (x, y, 각도) 좌표 계산
+    function getPointAlongStops(stops, progress) {
+      if (!stops || stops.length < 2) return { x: 200, y: 250, angle: 0, segmentIndex: 0 };
+      const clamped = Math.max(0, Math.min(0.999, progress));
+      const totalSegments = stops.length - 1;
+      const exactIdx = clamped * totalSegments;
+      const segIdx = Math.floor(exactIdx);
+      const t = exactIdx - segIdx;
+
+      const p1 = stops[segIdx];
+      const p2 = stops[Math.min(segIdx + 1, stops.length - 1)];
+      const x = p1.x + (p2.x - p1.x) * t;
+      const y = p1.y + (p2.y - p1.y) * t;
+      const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x) * (180 / Math.PI);
+
+      return { x, y, angle, segmentIndex: segIdx };
+    }
+
+    function drawRouteOnMap(target, routeId) {
+      const route = routesData.find(r => r.id === routeId) || routesData[0];
+      const routeLayer = document.getElementById(`${target}-map-route-layer`);
+      const stopsLayer = document.getElementById(`${target}-map-stops-layer`);
+      const busesLayer = document.getElementById(`${target}-map-buses-layer`);
+      if (!routeLayer || !stopsLayer || !busesLayer) return;
+
+      const pointsStr = route.stops.map(s => `${s.x},${s.y}`).join(' ');
+
+      // 1. 노선 폴리라인 (외곽선 + 메인 컬러선)
+      routeLayer.innerHTML = `
+        <polyline points="${pointsStr}" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.95" />
+        <polyline points="${pointsStr}" fill="none" stroke="${route.strokeColor}" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
+      `;
+
+      // 2. 정류장 핀 렌더링
+      stopsLayer.innerHTML = route.stops.map((stop, idx) => {
+        const isBoarding = stop.status === 'boarding';
+        const isAlighting = stop.status === 'alighting';
+        const cleanName = stop.name.replace(' (승차)', '').replace(' (하차)', '');
+
+        if (isBoarding || isAlighting) {
+          const pinColor = isBoarding ? '#2563EB' : '#EF4444';
+          const labelText = isBoarding ? '승차' : '하차';
+          return `
+            <g transform="translate(${stop.x}, ${stop.y})" class="cursor-pointer" onclick="showToast('${stop.name}')">
+              <circle r="11" fill="${pinColor}" opacity="0.2" />
+              <circle r="6.5" fill="${pinColor}" stroke="#FFFFFF" stroke-width="2.5" />
+              <g transform="translate(10, -14)">
+                <rect x="0" y="0" width="${cleanName.length * 6.5 + 34}" height="20" rx="6" fill="#0F172A" opacity="0.92" />
+                <rect x="3" y="3" width="22" height="14" rx="4" fill="${pinColor}" />
+                <text x="14" y="13" font-size="8.5" font-weight="800" fill="#FFFFFF" text-anchor="middle">${labelText}</text>
+                <text x="29" y="13" font-size="9.5" font-weight="700" fill="#FFFFFF">${cleanName}</text>
+              </g>
+            </g>
+          `;
+        }
+
+        return `
+          <g transform="translate(${stop.x}, ${stop.y})" class="cursor-pointer" onclick="showToast('${stop.name}')">
+            <circle r="4.5" fill="#FFFFFF" stroke="${route.strokeColor}" stroke-width="2.5" />
+            <text x="8" y="3" font-size="9" font-weight="700" fill="#334155" stroke="#FFFFFF" stroke-width="2.5" paint-order="stroke">${cleanName}</text>
+          </g>
+        `;
+      }).join('');
+
+      // 3. 실시간 이동 버스 마커 렌더링
+      const busPos = getPointAlongStops(route.stops, route.busProgress);
+      const mainBus = route.buses[0];
+      const congDotColor = mainBus.congestion === 'relaxed' ? '#10B981' : mainBus.congestion === 'normal' ? '#F59E0B' : '#EF4444';
+
+      busesLayer.innerHTML = `
+        <g id="${target}-live-bus-marker" transform="translate(${busPos.x}, ${busPos.y})" class="cursor-pointer" onclick="openRouteDetail('${route.id}', 'map')">
+          <!-- 실시간 파동 링 -->
+          <circle r="16" fill="${route.strokeColor}" opacity="0.22">
+            <animate attributeName="r" values="10;20;10" dur="1.6s" repeatCount="indefinite" />
+          </circle>
+          <!-- 버스 아이콘 원형 배지 -->
+          <circle r="11" fill="${route.strokeColor}" stroke="#FFFFFF" stroke-width="2.5" />
+          <!-- 진행 방향 화살표 -->
+          <g transform="rotate(${busPos.angle})">
+            <polygon points="15,0 9,-4 9,4" fill="#0F172A" />
+          </g>
+          <!-- 버스 심볼 -->
+          <rect x="-5" y="-4" width="10" height="8" rx="2" fill="#FFFFFF" />
+          <line x1="-5" y1="0" x2="5" y2="0" stroke="${route.strokeColor}" stroke-width="1.2" />
+          <!-- 상단 버스 번호 + 혼잡도 말풍선 -->
+          <g transform="translate(-28, -32)">
+            <rect x="0" y="0" width="56" height="19" rx="9.5" fill="#FFFFFF" stroke="${route.strokeColor}" stroke-width="1.8" />
+            <circle cx="10" cy="9.5" r="3.5" fill="${congDotColor}" />
+            <text x="33" y="13" font-size="10" font-weight="800" fill="#0F172A" text-anchor="middle">${mainBus.number}</text>
+          </g>
+        </g>
+      `;
+
+      // 카메라 자동 추적 활성화 시 버스 위치 중심으로 부드럽게 이동
+      if (target === 'main' && followBusEnabled) {
+        mapCameras.main.x = (210 - busPos.x) * 0.45;
+        mapCameras.main.y = (260 - busPos.y) * 0.45;
+        applyMapTransform('main');
+      }
+    }
+
+    function updateMapFloatingCard(routeId) {
+      const route = routesData.find(r => r.id === routeId) || routesData[0];
+      const mainBus = route.buses[0];
+      const busPos = getPointAlongStops(route.stops, route.busProgress);
+      const currentStop = route.stops[busPos.segmentIndex] || route.stops[0];
+      const nextStop = route.stops[Math.min(busPos.segmentIndex + 1, route.stops.length - 1)];
+
+      const card = document.getElementById('map-floating-card');
+      if (card) {
+        card.innerHTML = `
+          <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center gap-2">
+              <span class="${mainBus.colorClass} text-white text-xs font-extrabold px-2.5 py-0.5 rounded-md">${mainBus.number}</span>
+              <span class="text-xs font-extrabold text-slate-900">${mainBus.arrivalMinutes <= 1 ? '곧 도착' : `${mainBus.arrivalMinutes}분 후 승차장 도착`}</span>
+            </div>
+            ${getCongestionBadgeHTML(mainBus.congestion, mainBus.congestionLabel)}
+          </div>
+          <div class="flex items-center justify-between text-xs bg-slate-50 px-3 py-2 rounded-xl border border-slate-100">
+            <div class="truncate pr-2">
+              <span class="text-[11px] text-slate-400 font-medium">현재 이동 구간:</span>
+              <p class="font-bold text-slate-800 truncate">${currentStop.name.split(' (')[0]} → ${nextStop.name.split(' (')[0]}</p>
+            </div>
+            <button onclick="openRouteDetail('${route.id}', 'list')" class="flex-shrink-0 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg transition">
+              상세 · 하차알림
+            </button>
+          </div>
+        `;
+      }
+
+      const modalStatus = document.getElementById('modal-map-status-pill');
+      if (modalStatus && selectedRouteId === routeId) {
+        modalStatus.innerHTML = `
+          <div class="flex items-center gap-2 truncate">
+            <span class="w-2 h-2 rounded-full bg-blue-600 animate-ping flex-shrink-0"></span>
+            <span class="text-xs font-bold text-slate-800 truncate">${currentStop.name.split(' (')[0]} → ${nextStop.name.split(' (')[0]} 운행중</span>
+          </div>
+          <span class="text-[11px] font-extrabold text-blue-600 flex-shrink-0 ml-2">${mainBus.seatsLeft}석 여유</span>
+        `;
+      }
+    }
+
+    // 실시간 버스 이동 애니메이션 루프
+    function startBusMapAnimation() {
+      setInterval(() => {
+        routesData.forEach(route => {
+          route.busProgress += route.busSpeed;
+          if (route.busProgress >= 0.96) {
+            route.busProgress = 0.05; // 기점에서 새 배차 출발 시뮬레이션
+          }
+        });
+
+        const mainMapTab = document.getElementById('tab-map');
+        if (mainMapTab && !mainMapTab.classList.contains('hidden')) {
+          drawRouteOnMap('main', activeMapRouteId);
+          updateMapFloatingCard(activeMapRouteId);
+        }
+
+        const modal = document.getElementById('route-detail-modal');
+        if (modal && !modal.classList.contains('hidden') && selectedRouteId) {
+          drawRouteOnMap('modal', selectedRouteId);
+          updateMapFloatingCard(selectedRouteId);
+        }
+      }, 120);
+    }
+
+    // 지도 줌/드래그/카메라 컨트롤
+    function applyMapTransform(target) {
+      const cam = mapCameras[target];
+      const g = document.getElementById(`${target}-map-camera`);
+      if (g) {
+        g.setAttribute('transform', `translate(${cam.x}, ${cam.y}) scale(${cam.scale})`);
+      }
+    }
+
+    function zoomMap(target, delta) {
+      const cam = mapCameras[target];
+      cam.scale = Math.max(0.75, Math.min(2.2, cam.scale + delta));
+      applyMapTransform(target);
+    }
+
+    function centerOnMyLocation(target) {
+      followBusEnabled = false;
+      updateFollowBusButton();
+      mapCameras[target] = { x: 45, y: -110, scale: 1.25 };
+      applyMapTransform(target);
+      showToast('현재 위치(분당구 돌마로·정자역) 중심으로 이동했습니다.');
+    }
+
+    function toggleFollowBus() {
+      followBusEnabled = !followBusEnabled;
+      updateFollowBusButton();
+      showToast(followBusEnabled ? '실시간 버스 위치 자동 추적을 켰습니다.' : '지도 자유 이동 모드입니다.');
+    }
+
+    function updateFollowBusButton() {
+      const btn = document.getElementById('follow-bus-btn');
+      if (!btn) return;
+      if (followBusEnabled) {
+        btn.className = 'p-2.5 bg-blue-600 text-white rounded-xl shadow-md border border-blue-500 transition flex items-center justify-center';
+      } else {
+        btn.className = 'p-2.5 bg-white/95 text-slate-600 rounded-xl shadow-md border border-slate-200/80 transition flex items-center justify-center';
+      }
+    }
+
+    function initMapPanInteractions(target) {
+      const viewport = document.getElementById(`${target}-map-viewport`);
+      if (!viewport) return;
+
+      let isDragging = false;
+      let startX = 0;
+      let startY = 0;
+
+      const onDown = (clientX, clientY) => {
+        isDragging = true;
+        startX = clientX - mapCameras[target].x;
+        startY = clientY - mapCameras[target].y;
+        if (target === 'main' && followBusEnabled) {
+          followBusEnabled = false;
+          updateFollowBusButton();
+        }
+      };
+
+      const onMove = (clientX, clientY) => {
+        if (!isDragging) return;
+        mapCameras[target].x = Math.max(-180, Math.min(180, clientX - startX));
+        mapCameras[target].y = Math.max(-220, Math.min(220, clientY - startY));
+        applyMapTransform(target);
+      };
+
+      const onUp = () => { isDragging = false; };
+
+      viewport.addEventListener('mousedown', e => onDown(e.clientX, e.clientY));
+      window.addEventListener('mousemove', e => onMove(e.clientX, e.clientY));
+      window.addEventListener('mouseup', onUp);
+
+      viewport.addEventListener('touchstart', e => {
+        if (e.touches.length === 1) onDown(e.touches[0].clientX, e.touches[0].clientY);
+      }, { passive: true });
+      viewport.addEventListener('touchmove', e => {
+        if (e.touches.length === 1) onMove(e.touches[0].clientX, e.touches[0].clientY);
+      }, { passive: true });
+      viewport.addEventListener('touchend', onUp);
+    }
+
+    // ==========================================
+    // 6. 경로 상세 모달 & 실시간 세로형 노선도
+    // ==========================================
+    function switchModalView(viewType) {
+      const mapView = document.getElementById('modal-map-view');
+      const listView = document.getElementById('modal-list-view');
+      const mapBtn = document.getElementById('modal-tab-map-btn');
+      const listBtn = document.getElementById('modal-tab-list-btn');
+
+      if (viewType === 'map') {
+        mapView.classList.remove('hidden');
+        listView.classList.add('hidden');
+        mapBtn.className = 'py-1.5 px-3 rounded-lg text-xs font-extrabold bg-white text-blue-600 shadow-2xs flex items-center justify-center gap-1.5 transition';
+        listBtn.className = 'py-1.5 px-3 rounded-lg text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5 transition';
+        if (selectedRouteId) {
+          drawRouteOnMap('modal', selectedRouteId);
+          updateMapFloatingCard(selectedRouteId);
+        }
+      } else {
+        mapView.classList.add('hidden');
+        listView.classList.remove('hidden');
+        listBtn.className = 'py-1.5 px-3 rounded-lg text-xs font-extrabold bg-white text-blue-600 shadow-2xs flex items-center justify-center gap-1.5 transition';
+        mapBtn.className = 'py-1.5 px-3 rounded-lg text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5 transition';
+      }
+    }
+
+    function openRouteDetail(routeId, defaultView = 'map') {
+      selectedRouteId = routeId;
+      const route = routesData.find(r => r.id === routeId);
+      if (!route) return;
+
+      const mainBus = route.buses[0];
+      const modal = document.getElementById('route-detail-modal');
+      
+      // 헤더 정보 바인딩
+      const badgeEl = document.getElementById('modal-bus-badge');
+      badgeEl.textContent = mainBus.number;
+      badgeEl.className = `text-xs font-extrabold px-2.5 py-0.5 rounded-md text-white ${mainBus.colorClass}`;
+
+      document.getElementById('modal-route-tag').textContent = route.tag;
+      document.getElementById('modal-route-title').textContent = `소요시간 ${route.totalMinutes}분 · ${route.fare}`;
+      document.getElementById('modal-route-subtitle').textContent = `${route.transfers === 0 ? '환승 없음' : `환승 ${route.transfers}회`} · 도보 ${route.walkMinutes}분 · 차량번호 ${mainBus.plateNumber}`;
+      document.getElementById('modal-live-arrival').textContent = mainBus.arrivalMinutes <= 1 ? '곧 승차장 도착' : `${mainBus.arrivalMinutes}분 후 승차장 도착 (${mainBus.stopsAway}정거장 전)`;
+
+      // 즐겨찾기 버튼 상태
+      updateModalFavIcon();
+
+      // 타임라인 노선도 렌더링
+      const timelineContainer = document.getElementById('modal-timeline-list');
+      timelineContainer.innerHTML = route.stops.map((stop, index) => {
+        const isLast = index === route.stops.length - 1;
+        const isBusHere = stop.status === 'bus_here';
+        const isBoarding = stop.status === 'boarding';
+        const isAlighting = stop.status === 'alighting';
+
+        let dotHTML = `<span class="w-3 h-3 rounded-full bg-slate-300 border-2 border-white shadow-2xs z-10"></span>`;
+        let rowBg = '';
+        let badgeTag = '';
+
+        if (isBusHere) {
+          dotHTML = `
+            <div class="relative w-6 h-6 -ml-1.5 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-md z-10 bus-live-pulse">
+              <i data-lucide="bus" class="w-3.5 h-3.5 relative z-10"></i>
+            </div>`;
+          rowBg = 'bg-blue-50/80 border border-blue-200 rounded-xl p-2.5 -ml-2 mb-1';
+          badgeTag = `<span class="text-[10px] font-extrabold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-md">${stop.busNote}</span>`;
+        } else if (isBoarding) {
+          dotHTML = `<span class="w-3.5 h-3.5 rounded-full bg-blue-600 ring-4 ring-blue-100 z-10"></span>`;
+          badgeTag = `<span class="text-[10px] font-bold text-white bg-blue-600 px-1.5 py-0.5 rounded">승차</span>`;
+        } else if (isAlighting) {
+          dotHTML = `<span class="w-3.5 h-3.5 rounded-full bg-rose-500 ring-4 ring-rose-100 z-10"></span>`;
+          badgeTag = `<span class="text-[10px] font-bold text-white bg-rose-500 px-1.5 py-0.5 rounded">하차</span>`;
+        }
+
+        // 혼잡도 작은 점
+        const congColor = stop.congestion === 'relaxed' ? 'bg-emerald-500' : stop.congestion === 'normal' ? 'bg-amber-500' : 'bg-rose-500';
+        const congText = stop.congestion === 'relaxed' ? '여유' : stop.congestion === 'normal' ? '보통' : '혼잡';
+
+        return `
+          <div class="relative flex items-start gap-3.5 pb-5 ${isLast ? 'pb-1' : ''}">
+            <!-- 수직 연결선 -->
+            ${!isLast ? `<div class="absolute left-[5px] top-3 bottom-0 w-0.5 ${stop.status === 'passed' ? 'bg-slate-200' : 'bg-blue-200'}"></div>` : ''}
+            
+            <!-- 노드 아이콘 -->
+            <div class="mt-0.5 flex-shrink-0">
+              ${dotHTML}
+            </div>
+
+            <!-- 정류장 정보 -->
+            <div class="flex-1 ${rowBg}">
+              <div class="flex items-center justify-between gap-2">
+                <p class="text-xs ${isBoarding || isAlighting || isBusHere ? 'font-extrabold text-slate-900' : 'font-medium text-slate-600'}">
+                  ${stop.name}
+                </p>
+                <span class="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 flex-shrink-0">
+                  <span class="w-1.5 h-1.5 rounded-full ${congColor}"></span>${congText}
+                </span>
+              </div>
+              ${badgeTag ? `<div class="mt-1">${badgeTag}</div>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      modal.classList.remove('hidden');
+      switchModalView(defaultView);
+      lucide.createIcons();
+    }
+
+    function closeRouteDetail() {
+      document.getElementById('route-detail-modal').classList.add('hidden');
+      selectedRouteId = null;
+    }
+
+    function toggleDropoffAlarm(isChecked) {
+      const iconBox = document.getElementById('alarm-icon-box');
+      const statusText = document.getElementById('alarm-status-text');
+      if (isChecked) {
+        iconBox.className = 'w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center transition-colors shadow-sm';
+        statusText.textContent = '하차 알림이 켜졌습니다! 목적지 1정거장 전에 알려드려요.';
+        statusText.className = 'text-[11px] font-semibold text-blue-600';
+        showToast('하차 알림이 설정되었습니다.');
+      } else {
+        iconBox.className = 'w-9 h-9 rounded-xl bg-slate-200 text-slate-600 flex items-center justify-center transition-colors';
+        statusText.textContent = '알림을 켜면 도착 직전 진동/배너로 알려드려요';
+        statusText.className = 'text-[11px] text-slate-500';
+        showToast('하차 알림이 해제되었습니다.');
+      }
+    }
+
+    function startNavigationMode() {
+      const route = routesData.find(r => r.id === selectedRouteId);
+      closeRouteDetail();
+      showToast(`${route.buses[0].number}번 버스 실시간 탑승 안내를 시작합니다!`);
+    }
+
+    // ==========================================
+    // 6. 주변 정류장 & 즐겨찾기 탭 렌더링
+    // ==========================================
+    function renderNearbyStops() {
+      const container = document.getElementById('nearby-stops-container');
+      container.innerHTML = nearbyStopsData.map(stop => `
+        <div class="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
+          <div class="flex items-start justify-between pb-3 border-b border-slate-100">
+            <div>
+              <h3 class="text-sm font-extrabold text-slate-900">${stop.stopName}</h3>
+              <p class="text-xs text-slate-500 mt-0.5">${stop.direction}</p>
+            </div>
+            <span class="text-[11px] font-bold text-blue-600 bg-blue-50 px-2 py-1 rounded-lg">${stop.distance}</span>
+          </div>
+          <div class="divide-y divide-slate-100 mt-1">
+            ${stop.arrivals.map(bus => `
+              <div class="py-2.5 flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                  <span class="${bus.color} text-white text-xs font-extrabold px-2 py-0.5 rounded-md w-14 text-center">${bus.number}</span>
+                  <div>
+                    <p class="text-xs font-bold text-slate-800">${bus.time} <span class="font-normal text-slate-400">(${bus.stops})</span></p>
+                  </div>
+                </div>
+                ${getCongestionBadgeHTML(bus.congestion, bus.seatText)}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function toggleFavoriteCurrentRoute() {
+      if (!selectedRouteId) return;
+      const idx = favoriteRouteIds.indexOf(selectedRouteId);
+      if (idx > -1) {
+        favoriteRouteIds.splice(idx, 1);
+        showToast('즐겨찾기에서 삭제되었습니다.');
+      } else {
+        favoriteRouteIds.push(selectedRouteId);
+        showToast('즐겨찾기에 추가되었습니다.');
+      }
+      updateModalFavIcon();
+      renderFavorites();
+    }
+
+    function updateModalFavIcon() {
+      const btn = document.getElementById('modal-fav-btn');
+      const isFav = favoriteRouteIds.includes(selectedRouteId);
+      if (isFav) {
+        btn.className = 'p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-500 transition flex items-center justify-center';
+      } else {
+        btn.className = 'p-3 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-amber-500 transition flex items-center justify-center';
+      }
+    }
+
+    function renderFavorites() {
+      const container = document.getElementById('favorites-container');
+      const favRoutes = routesData.filter(r => favoriteRouteIds.includes(r.id));
+
+      if (favRoutes.length === 0) {
+        container.innerHTML = `
+          <div class="bg-white rounded-2xl p-8 text-center border border-slate-200">
+            <p class="text-sm font-bold text-slate-600">등록된 즐겨찾기가 없습니다.</p>
+            <p class="text-xs text-slate-400 mt-1">경로 상세 화면에서 별표(★)를 눌러 추가해 보세요.</p>
+          </div>`;
+        return;
+      }
+
+      container.innerHTML = favRoutes.map(route => {
+        const mainBus = route.buses[0];
+        return `
+          <div onclick="openRouteDetail('${route.id}')" class="bg-white rounded-2xl p-4 border border-slate-200 hover:border-blue-400 shadow-2xs cursor-pointer transition">
+            <div class="flex items-center justify-between mb-2">
+              <div class="flex items-center gap-2">
+                <span class="${mainBus.colorClass} text-white text-xs font-extrabold px-2 py-0.5 rounded-md">${mainBus.number}</span>
+                <span class="text-xs font-bold text-slate-800">판교역 → 강남역</span>
+              </div>
+              <i data-lucide="star" class="w-4 h-4 text-amber-400 fill-amber-400"></i>
+            </div>
+            <div class="flex items-center justify-between text-xs mt-2 pt-2 border-t border-slate-100">
+              <span class="font-extrabold text-blue-600">${mainBus.arrivalMinutes}분 후 도착 (${mainBus.stopsAway}정거장 전)</span>
+              ${getCongestionBadgeHTML(mainBus.congestion, mainBus.congestionLabel)}
+            </div>
+          </div>
+        `;
+      }).join('');
+      lucide.createIcons();
+    }
+
+    // ==========================================
+    // 7. 하단 내비게이션 탭 전환
+    // ==========================================
+    // 8. 하단 내비게이션 탭 전환
+    // ==========================================
+    function switchMainTab(tabName) {
+      const tabs = ['search', 'map', 'nearby', 'favorites'];
+      tabs.forEach(t => {
+        const el = document.getElementById(`tab-${t}`);
+        const navBtn = document.getElementById(`nav-${t}`);
+        if (t === tabName) {
+          el.classList.remove('hidden');
+          el.classList.add('flex');
+          navBtn.className = 'nav-btn flex flex-col items-center gap-1 py-1 px-3 text-blue-600 font-bold transition';
+        } else {
+          el.classList.add('hidden');
+          el.classList.remove('flex');
+          navBtn.className = 'nav-btn flex flex-col items-center gap-1 py-1 px-3 text-slate-400 hover:text-slate-600 font-medium transition';
+        }
+      });
+
+      if (tabName === 'map') {
+        renderMapRouteSelector();
+        drawRouteOnMap('main', activeMapRouteId);
+        updateMapFloatingCard(activeMapRouteId);
+      }
+      if (tabName === 'nearby') renderNearbyStops();
+      if (tabName === 'favorites') renderFavorites();
+      lucide.createIcons();
+    }
+
+    // 초기 렌더링 실행
+    window.addEventListener('DOMContentLoaded', () => {
+      renderRoutes();
+      renderNearbyStops();
+      renderFavorites();
+      initMapPanInteractions('main');
+      initMapPanInteractions('modal');
+      startBusMapAnimation();
+      lucide.createIcons();
+    });
+
+    // ==========================================
+    // 9. PWA 서비스 워커 등록 및 홈 화면 설치(A2HS) 지원
+    // ==========================================
+    let deferredInstallPrompt = null;
+
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js', { scope: './' })
+          .then((reg) => {
+            console.log('버스ON Service Worker 등록 완료:', reg.scope);
+          })
+          .catch((err) => {
+            console.warn('Service Worker 등록 실패:', err);
+          });
+      });
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      const installBtn = document.getElementById('pwa-install-btn');
+      if (installBtn) {
+        installBtn.classList.remove('hidden');
+      }
+    });
+
+    async function installPWA() {
+      if (!deferredInstallPrompt) {
+        showToast('브라우저 메뉴에서 [홈 화면에 추가]를 선택해 설치할 수 있습니다.');
+        return;
+      }
+      deferredInstallPrompt.prompt();
+      const { outcome } = await deferredInstallPrompt.userChoice;
+      if (outcome === 'accepted') {
+        showToast('버스ON 앱이 홈 화면에 설치되었습니다!');
+      }
+      deferredInstallPrompt = null;
+      const installBtn = document.getElementById('pwa-install-btn');
+      if (installBtn) installBtn.classList.add('hidden');
+    }
+
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      const installBtn = document.getElementById('pwa-install-btn');
+      if (installBtn) installBtn.classList.add('hidden');
+      showToast('버스ON 앱 설치가 완료되었습니다.');
+    });
+
+    // 오프라인/온라인 상태 감지 알림
+    window.addEventListener('offline', () => showToast('오프라인 모드입니다. 캐시된 노선 정보를 표시합니다.'));
+    window.addEventListener('online', () => showToast('네트워크에 다시 연결되었습니다.'));
+  </script>
+</body>
+</html>
